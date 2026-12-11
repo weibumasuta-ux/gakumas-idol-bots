@@ -24,6 +24,8 @@ import discord
 
 from personas import COMMON_RULES, PERSONAS
 
+sys.stdout.reconfigure(line_buffering=True)  # Renderのログにすぐ出るように
+
 GUILD_ID = 1580153237699432450  # サーバー（学マス）
 OFFICE_CHANNEL_ID = 1580870855465111622  # 「事務所」（フォーラムチャンネル）。会話はこの中のアイドル名スレッドで行う
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -32,7 +34,11 @@ HISTORY_LIMIT = 20  # 会話履歴として保持する発言数
 
 
 async def gemini_reply(persona_text: str, history: list[dict]) -> str | None:
-    """Gemini API で返事を生成する。失敗したら None。"""
+    """Gemini API で返事を生成する。失敗したら None。
+
+    全botで1つのAPIキーを共有しているため、同時に話しかけられると
+    無料枠の分間上限（429）に当たることがある。その場合は少し待って再試行する。
+    """
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
@@ -42,19 +48,25 @@ async def gemini_reply(persona_text: str, history: list[dict]) -> str | None:
         "contents": history,
         "generationConfig": {"temperature": 0.9, "maxOutputTokens": 300},
     }
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=30)) as resp:
-                if resp.status != 200:
-                    print(f"Gemini API エラー: HTTP {resp.status} {await resp.text()}")
-                    return None
-                data = await resp.json()
-        parts = data["candidates"][0]["content"]["parts"]
-        text = "".join(p.get("text", "") for p in parts).strip()
-        return text or None
-    except Exception as e:
-        print(f"Gemini API 呼び出し失敗: {e}")
-        return None
+    for attempt in range(4):
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=30)) as resp:
+                    if resp.status == 429 or resp.status >= 500:
+                        print(f"Gemini API 一時エラー: HTTP {resp.status}（{attempt + 1}回目）")
+                        await asyncio.sleep(5 * (attempt + 1))
+                        continue
+                    if resp.status != 200:
+                        print(f"Gemini API エラー: HTTP {resp.status} {await resp.text()}")
+                        return None
+                    data = await resp.json()
+            parts = data["candidates"][0]["content"]["parts"]
+            text = "".join(p.get("text", "") for p in parts).strip()
+            return text or None
+        except Exception as e:
+            print(f"Gemini API 呼び出し失敗: {e}（{attempt + 1}回目）")
+            await asyncio.sleep(3 * (attempt + 1))
+    return None
 
 
 class IdolBot(discord.Client):
