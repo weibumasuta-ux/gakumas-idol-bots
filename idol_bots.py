@@ -25,6 +25,7 @@ import discord
 from personas import COMMON_RULES, PERSONAS
 
 GUILD_ID = 1580153237699432450  # サーバー（学マス）
+OFFICE_CHANNEL_ID = 1580870855465111622  # 「事務所」（フォーラムチャンネル）。会話はこの中のアイドル名スレッドで行う
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest").strip()
 HISTORY_LIMIT = 20  # 会話履歴として保持する発言数
@@ -73,23 +74,42 @@ class IdolBot(discord.Client):
         if guild is None:
             print(f"{self.conf['name']}: サーバーが見つかりません")
             return
-        channel = discord.utils.get(guild.text_channels, name=self.conf["channel"])
-        if channel is None:
+        office = guild.get_channel(OFFICE_CHANNEL_ID)
+        if office is None:
+            print(f"{self.conf['name']}: 「事務所」チャンネルが見つかりません")
+            return
+        # 「事務所」の中に自分の名前のスレッドを探す（アーカイブ済みも含む）
+        thread = discord.utils.get(office.threads, name=self.conf["name"])
+        if thread is None:
+            async for archived in office.archived_threads(limit=100):
+                if archived.name == self.conf["name"]:
+                    thread = archived
+                    break
+        created = False
+        if thread is None:
             try:
-                channel = await guild.create_text_channel(self.conf["channel"])
-                print(f"{self.conf['name']}: チャンネル #{self.conf['channel']} を作成しました")
+                result = await office.create_thread(
+                    name=self.conf["name"],
+                    content=self.conf["greeting"],
+                    auto_archive_duration=10080,  # 7日
+                )
+                thread = result.thread
+                created = True
+                print(f"{self.conf['name']}: 「事務所」にスレッドを作成しました")
             except discord.Forbidden:
-                print(f"{self.conf['name']}: チャンネル作成の権限がありません（Manage Channels が必要）")
+                print(f"{self.conf['name']}: スレッド作成の権限がありません")
                 return
-        self.channel_id = channel.id
+        elif thread.archived:
+            await thread.edit(archived=False)
+        self.channel_id = thread.id
         # 会話履歴を直近の発言から復元し、自分の発言が無ければ初回挨拶をする
-        past = [msg async for msg in channel.history(limit=HISTORY_LIMIT)]
+        past = [msg async for msg in thread.history(limit=HISTORY_LIMIT)]
         past.reverse()
-        self.greeted = any(msg.author.id == self.user.id for msg in past)
+        self.greeted = created or any(msg.author.id == self.user.id for msg in past)
         for msg in past:
             self._remember(msg)
         if not self.greeted:
-            await channel.send(self.conf["greeting"])
+            await thread.send(self.conf["greeting"])
             self.greeted = True
             print(f"{self.conf['name']}: 初回挨拶を投稿しました")
 
