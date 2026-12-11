@@ -33,15 +33,15 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-flash-latest").strip()
 HISTORY_LIMIT = 20  # 会話履歴として保持する発言数
 
 
-async def gemini_reply(persona_text: str, history: list[dict]) -> str | None:
+async def gemini_reply(persona_text: str, history: list[dict], api_key: str) -> str | None:
     """Gemini API で返事を生成する。失敗したら None。
 
-    全botで1つのAPIキーを共有しているため、同時に話しかけられると
-    無料枠の分間上限（429）に当たることがある。その場合は少し待って再試行する。
+    無料枠の分間上限（429）に当たることがあるため、その場合は少し待って再試行する。
+    キーはアイドルごとに分けられる（GEMINI_API_KEY_<名前> があれば優先）。
     """
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+        f"{GEMINI_MODEL}:generateContent?key={api_key}"
     )
     payload = {
         "systemInstruction": {"parts": [{"text": persona_text + COMMON_RULES}]},
@@ -75,6 +75,8 @@ class IdolBot(discord.Client):
         intents.message_content = True  # Developer Portal 側でも MESSAGE CONTENT INTENT をONにすること
         super().__init__(intents=intents)
         self.conf = conf
+        suffix = conf["env_token"].removeprefix("TOKEN_")
+        self.api_key = os.environ.get(f"GEMINI_API_KEY_{suffix}", "").strip() or GEMINI_API_KEY
         self.channel_id: int | None = None
         self.history: deque = deque(maxlen=HISTORY_LIMIT)
         self.lock = asyncio.Lock()
@@ -144,7 +146,7 @@ class IdolBot(discord.Client):
         async with self.lock:
             self._remember(msg)
             async with msg.channel.typing():
-                reply = await gemini_reply(self.conf["persona"], list(self.history))
+                reply = await gemini_reply(self.conf["persona"], list(self.history), self.api_key)
             if reply is None:
                 reply = "ごめんね、今ちょっと考えがまとまらなくて……もう一回言ってくれる？"
             sent = await msg.channel.send(reply[:1900])
